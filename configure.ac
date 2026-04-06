@@ -52,24 +52,15 @@ PKG_CHECK_MODULES([CHECK], [check >= 0.9.3], [
     AC_DEFINE([HAVE_CHECK_H], [1], [Has check.h])
   ],:)
 
+# --- TLS library selection (GnuTLS or OpenSSL) ---
+# This only controls which TLS transport implementation is used.
 PKG_CHECK_MODULES([GNUTLS], [gnutls >= 1.0.0], [
     AC_DEFINE([HAVE_GNUTLS], [1], [Has gnutls >= 1.0.0])
     HAVE_GNUTLS=1
     LIBS="${LIBS} ${GNUTLS_LIBS}"
     CFLAGS="${CFLAGS} ${GNUTLS_CFLAGS}"
-  ], [
-    AC_CHECK_HEADERS([openssl/md5.h], [
-      AC_SEARCH_LIBS([MD5_Init], [crypto], [
-        AC_DEFINE([HAVE_CRYPTO_WITH_MD5], [1], [The crypto lib has MD5 functions])
-      ])
-    ])
+  ],:)
 
-    AC_CHECK_HEADERS([openssl/sha.h], [
-      AC_SEARCH_LIBS([SHA1_Init], [crypto], [
-        AC_DEFINE([HAVE_CRYPTO_WITH_SHA1], [1], [The crpyto lib has SHA1 functions])
-      ])
-    ])
-])
 PKG_CHECK_MODULES([GNUTLS319], [gnutls >= 3.1.9], [
     AC_DEFINE([HAVE_GNUTLS_319], [1], [Has gntuls >= 3.1.9])
   ],:)
@@ -85,6 +76,27 @@ if test "$HAVE_GNUTLS" = "1"; then
    ])
 fi
 
+# --- Crypto hash functions (MD5, SHA1, SHA256) ---
+# These are independent of the TLS library choice.  We use the OpenSSL
+# libcrypto EVP interface for the SIP digest authentication hashing.
+# The EVP API replaces both the bundled RFC 1321 MD5 implementation
+# (which used K&R-era PROTO_LIST macros that break with C23 compilers)
+# and the deprecated low-level MD5_*/SHA*_ functions (which emit
+# -Wdeprecated-declarations warnings on OpenSSL >= 3.0).
+
+PKG_CHECK_MODULES([OPENSSL], [libcrypto], [
+    AC_DEFINE([HAVE_OPENSSL_MD5], [1], [Has OpenSSL libcrypto for MD5 digests])
+    AC_DEFINE([HAVE_OPENSSL_SHA1], [1], [Has OpenSSL libcrypto for SHA1/SHA-256 digests])
+    LIBS="${LIBS} ${OPENSSL_LIBS}"
+    CFLAGS="${CFLAGS} ${OPENSSL_CFLAGS}"
+  ], [
+    AC_CHECK_HEADERS([openssl/evp.h], [
+      AC_SEARCH_LIBS([EVP_DigestInit_ex], [crypto], [
+        AC_DEFINE([HAVE_OPENSSL_MD5], [1], [Has OpenSSL libcrypto for MD5 digests])
+        AC_DEFINE([HAVE_OPENSSL_SHA1], [1], [Has OpenSSL libcrypto for SHA1/SHA-256 digests])
+      ], [AC_MSG_ERROR([OpenSSL libcrypto with EVP support is required])])
+    ], [AC_MSG_ERROR([OpenSSL libcrypto with EVP support is required])])
+  ])
 
 PKG_CHECK_MODULES([CARES], [libcares], [
   AC_DEFINE([HAVE_CARES_H], [1], [Has cares.h])

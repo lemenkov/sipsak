@@ -75,20 +75,15 @@
 #  define WITH_TLS_TRANSP 1
 # endif
 # include <gnutls/gnutls.h>
-#else
-# ifdef HAVE_OPENSSL_MD5_H
-#  ifdef HAVE_CRYPTO_WITH_MD5
-#   define HAVE_FULL_OPENSSL
-#   define HAVE_EXTERNAL_MD5
-#   define USE_OPENSSL
-#   include <openssl/ssl.h>
-#  endif
-# endif
 #endif
 
-#ifdef HAVE_OPENSSL_SHA_H
-# ifdef HAVE_CRYPTO_WITH_SHA1
-#  define HAVE_OPENSSL_SHA1
+/* OpenSSL libcrypto provides the MD5/SHA1/SHA-256 hashing used for SIP
+   digest authentication (via the EVP interface in auth.c).  It is
+   detected by configure independently of the TLS library choice. */
+#ifdef HAVE_OPENSSL_MD5
+# define HAVE_FULL_OPENSSL
+# ifndef HAVE_GNUTLS
+#  define USE_OPENSSL
 # endif
 #endif
 

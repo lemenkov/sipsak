@@ -18,11 +18,10 @@
 #include "auth.h"
 #include "exit_code.h"
 #include "helper.h"
-#include "md5.h"
 #include "sip_strings.h"
 
-#ifdef HAVE_OPENSSL_SHA1
-# include <openssl/sha.h>
+#ifdef HAVE_OPENSSL_MD5
+# include <openssl/evp.h>
 #endif
 
 #if defined(RUNNING_CHECK) && !defined(HAVE_CHECK_H)
@@ -35,52 +34,85 @@
 
 unsigned int nonce_count;
 
-/* converts a hash into hex output
-   taken from the RFC 2617 */
-void cvt_hex(unsigned char *_b, unsigned char *_h, unsigned short length)
+#ifdef HAVE_OPENSSL_MD5
+/* converts a binary hash into its lowercase hex representation
+   (loosely based on the cvt_hex from RFC 2617) */
+static void cvt_hex(const unsigned char *_b, unsigned char *_h, unsigned int length)
 {
-        unsigned short i;
+	unsigned int i;
 
-        for (i = 0; i < length; i++) {
-                unsigned char j;
-                j = (_b[i] >> 4) & 0xf;
-                if (j <= (unsigned char)9) {
-                        _h[i * 2] = (j + (unsigned char)'0');
-                } else {
-                        _h[i * 2] = (unsigned char)(j + (unsigned char)'a' - (unsigned char)10);
-                }
-                j = _b[i] & 0xf;
-                if (j <= (unsigned char)9) {
-                        _h[i * 2 + 1] = (j + (unsigned char)'0');
-                } else {
-                        _h[i * 2 + 1] = (unsigned char)(j + (unsigned char)'a' - (unsigned char)10);
-                }
-        };
-        _h[2*length] = '\0';
+	for (i = 0; i < length; i++) {
+		unsigned char j;
+		j = (_b[i] >> 4) & 0xf;
+		if (j <= (unsigned char)9) {
+			_h[i * 2] = (j + (unsigned char)'0');
+		} else {
+			_h[i * 2] = (unsigned char)(j + (unsigned char)'a' - (unsigned char)10);
+		}
+		j = _b[i] & 0xf;
+		if (j <= (unsigned char)9) {
+			_h[i * 2 + 1] = (j + (unsigned char)'0');
+		} else {
+			_h[i * 2 + 1] = (unsigned char)(j + (unsigned char)'a' - (unsigned char)10);
+		}
+	}
+	_h[2 * length] = '\0';
 }
+
+/* compute a one-shot digest over an ordered list of (data, len) parts
+   using the given OpenSSL EVP message digest and write the lowercase
+   hex result (including the terminating NUL) into hex */
+static void sipsak_hash(const EVP_MD *md,
+		const void * const *parts, const size_t *lens, size_t nparts,
+		unsigned char *hex)
+{
+	EVP_MD_CTX *ctx;
+	unsigned char digest[EVP_MAX_MD_SIZE];
+	unsigned int digest_len = 0;
+	size_t i;
+
+	ctx = EVP_MD_CTX_new();
+	if (ctx == NULL) {
+		exit_code(2, __PRETTY_FUNCTION__, "failed to allocate digest context");
+	}
+	if (EVP_DigestInit_ex(ctx, md, NULL) != 1) {
+		EVP_MD_CTX_free(ctx);
+		exit_code(2, __PRETTY_FUNCTION__, "failed to initialize digest");
+	}
+	for (i = 0; i < nparts; i++) {
+		if (EVP_DigestUpdate(ctx, parts[i], lens[i]) != 1) {
+			EVP_MD_CTX_free(ctx);
+			exit_code(2, __PRETTY_FUNCTION__, "failed to update digest");
+		}
+	}
+	if (EVP_DigestFinal_ex(ctx, digest, &digest_len) != 1) {
+		EVP_MD_CTX_free(ctx);
+		exit_code(2, __PRETTY_FUNCTION__, "failed to finalize digest");
+	}
+	EVP_MD_CTX_free(ctx);
+	cvt_hex(digest, hex, digest_len);
+}
+#endif /* HAVE_OPENSSL_MD5 */
 
 /* check for, create and insert a auth header into the message */
 void insert_auth(char *message, char *authreq, char *username,
     char *password, char *auth_username, char *authhash,
     int namebeg, int nameend)
 {
+#ifdef HAVE_OPENSSL_MD5
 	char *auth, *begin, *end, *insert, *backup, *realm, *usern, *nonce;
 	char *method, *uri;
 	char *qop_tmp = NULL;
-	unsigned char ha1[SIPSAK_HASHLEN], ha2[SIPSAK_HASHLEN], resp[SIPSAK_HASHLEN];
 	unsigned char ha1_hex[SIPSAK_HASHHEXLEN+1], ha2_hex[SIPSAK_HASHHEXLEN+1], resp_hex[SIPSAK_HASHHEXLEN+1];
 	int qop_auth=0, proxy_auth=0, algo=0;
-	MD5_CTX Md5Ctx;
-#ifdef HAVE_OPENSSL_SHA1
-	SHA_CTX Sha1Ctx;
-	SHA256_CTX Sha256Ctx;
-#endif
+	const EVP_MD *md = NULL;
+	const void *parts[6];
+	size_t lens[6];
+	size_t nparts;
+	static const char colon[] = ":";
 
 	auth=begin=end=insert=backup=realm=usern=nonce=method=uri = NULL;
 
-	memset(&ha1[0], '\0', SIPSAK_HASHLEN);
-	memset(&ha2[0], '\0', SIPSAK_HASHLEN);
-	memset(&resp[0], '\0', SIPSAK_HASHLEN);
 	memset(&ha1_hex[0], '\0', SIPSAK_HASHHEXLEN+1);
 	memset(&ha2_hex[0], '\0', SIPSAK_HASHHEXLEN+1);
 	memset(&resp_hex[0], '\0', SIPSAK_HASHHEXLEN+1);
@@ -121,7 +153,7 @@ void insert_auth(char *message, char *authreq, char *username,
     }
 		auth=str_alloc((size_t)(end-begin+1));
 		strncpy(auth, begin, (size_t)(end-begin));
-		/* we support Digest with MD5 or SHA1 */
+		/* we support Digest with MD5, SHA1 or SHA-256 */
 		if ((begin=STRCASESTR(auth, "Basic"))!=NULL) {
 			fprintf(stderr, "%s\nerror: authentication method Basic is deprecated since"
 				" RFC 3261 and not supported by sipsak\n", authreq);
@@ -137,14 +169,12 @@ void insert_auth(char *message, char *authreq, char *username,
 			if ((STRNCASECMP(begin, "MD5", 3))==0 || (STRNCASECMP(begin, "\"MD5\"", 5))==0) {
 				algo = SIPSAK_ALGO_MD5;
 			}
-#ifdef HAVE_OPENSSL_SHA1
 			else if ((STRNCASECMP(begin, "SHA1", 4))==0 || (STRNCASECMP(begin, "\"SHA1\"", 6))==0) {
 				algo = SIPSAK_ALGO_SHA1;
 			}
 			else if ((STRNCASECMP(begin, "SHA-256", 7))==0 || (STRNCASECMP(begin, "\"SHA-256\"", 9))==0) {
 				algo = SIPSAK_ALGO_SHA256;
 			}
-#endif
 			else {
 				fprintf(stderr, "\n%s\nerror: unsupported authentication algorithm\n", authreq);
 				exit_code(2, __PRETTY_FUNCTION__, "unsupported authentication algorithm");
@@ -209,7 +239,6 @@ void insert_auth(char *message, char *authreq, char *username,
 			snprintf(insert, MD5_STR_LEN+1, MD5_STR);
 			insert+=MD5_STR_LEN;
 		}
-#ifdef HAVE_OPENSSL_SHA1
 		else if (algo == SIPSAK_ALGO_SHA1) {
 			snprintf(insert, SHA1_STR_LEN+1, SHA1_STR);
 			insert+=SHA1_STR_LEN;
@@ -218,7 +247,6 @@ void insert_auth(char *message, char *authreq, char *username,
 			snprintf(insert, SHA256_STR_LEN+1, SHA256_STR);
 			insert+=SHA256_STR_LEN;
 		}
-#endif
 		/* search for the realm, copy it to request and extract it for hash*/
 		if ((begin=STRCASESTR(auth, REALM_STR))!=NULL) {
 			end=strchr(begin, ',');
@@ -300,110 +328,55 @@ void insert_auth(char *message, char *authreq, char *username,
 		if (!password)
 			password = EMPTY_STR;
 
+		/* pick the digest matching the negotiated algorithm */
 		if (algo == SIPSAK_ALGO_MD5) {
-			if (authhash) {
-				strncpy((char*)&ha1_hex[0], authhash, SIPSAK_HASHHEXLEN_MD5);
-			}
-			else {
-				MD5Init(&Md5Ctx);
-				MD5Update(&Md5Ctx, usern, (unsigned int)strlen(usern));
-				MD5Update(&Md5Ctx, ":", 1);
-				MD5Update(&Md5Ctx, realm, (unsigned int)strlen(realm));
-				MD5Update(&Md5Ctx, ":", 1);
-				MD5Update(&Md5Ctx, password, (unsigned int)strlen(password));
-				MD5Final(&ha1[0], &Md5Ctx);
-				cvt_hex(&ha1[0], &ha1_hex[0], SIPSAK_HASHLEN_MD5);
-			}
-
-			MD5Init(&Md5Ctx);
-			MD5Update(&Md5Ctx, method, (unsigned int)strlen(method));
-			MD5Update(&Md5Ctx, ":", 1);
-			MD5Update(&Md5Ctx, uri, (unsigned int)strlen(uri));
-			MD5Final(&ha2[0], &Md5Ctx);
-			cvt_hex(&ha2[0], &ha2_hex[0], SIPSAK_HASHLEN_MD5);
-
-			MD5Init(&Md5Ctx);
-			MD5Update(&Md5Ctx, &ha1_hex, SIPSAK_HASHHEXLEN_MD5);
-			MD5Update(&Md5Ctx, ":", 1);
-			MD5Update(&Md5Ctx, nonce, (unsigned int)strlen(nonce));
-			MD5Update(&Md5Ctx, ":", 1);
-			if (qop_auth == 1) {
-				MD5Update(&Md5Ctx, qop_tmp, (unsigned int)strlen(qop_tmp));
-			}
-			MD5Update(&Md5Ctx, &ha2_hex, SIPSAK_HASHHEXLEN_MD5);
-			MD5Final(&resp[0], &Md5Ctx);
-			cvt_hex(&resp[0], &resp_hex[0], SIPSAK_HASHLEN_MD5);
+			md = EVP_md5();
 		}
-#ifdef HAVE_OPENSSL_SHA1
 		else if (algo == SIPSAK_ALGO_SHA1) {
-			if (authhash) {
-				strncpy((char*)&ha1_hex[0], authhash, SIPSAK_HASHHEXLEN_SHA1);
-			}
-			else {
-				SHA1_Init(&Sha1Ctx);
-				SHA1_Update(&Sha1Ctx, usern, (unsigned int)strlen(usern));
-				SHA1_Update(&Sha1Ctx, ":", 1);
-				SHA1_Update(&Sha1Ctx, realm, (unsigned int)strlen(realm));
-				SHA1_Update(&Sha1Ctx, ":", 1);
-				SHA1_Update(&Sha1Ctx, password, (unsigned int)strlen(password));
-				SHA1_Final(&ha1[0], &Sha1Ctx);
-				cvt_hex(&ha1[0], &ha1_hex[0], SIPSAK_HASHLEN_SHA1);
-			}
-
-			SHA1_Init(&Sha1Ctx);
-			SHA1_Update(&Sha1Ctx, method, (unsigned int)strlen(method));
-			SHA1_Update(&Sha1Ctx, ":", 1);
-			SHA1_Update(&Sha1Ctx, uri, (unsigned int)strlen(uri));
-			SHA1_Final(&ha2[0], &Sha1Ctx);
-			cvt_hex(&ha2[0], &ha2_hex[0], SIPSAK_HASHLEN_SHA1);
-
-			SHA1_Init(&Sha1Ctx);
-			SHA1_Update(&Sha1Ctx, &ha1_hex, SIPSAK_HASHHEXLEN_SHA1);
-			SHA1_Update(&Sha1Ctx, ":", 1);
-			SHA1_Update(&Sha1Ctx, nonce, (unsigned int)strlen(nonce));
-			SHA1_Update(&Sha1Ctx, ":", 1);
-			if (qop_auth == 1) {
-				SHA1_Update(&Sha1Ctx, qop_tmp, (unsigned int)strlen(qop_tmp));
-			}
-			SHA1_Update(&Sha1Ctx, &ha2_hex, SIPSAK_HASHHEXLEN_SHA1);
-			SHA1_Final(&resp[0], &Sha1Ctx);
-			cvt_hex(&resp[0], &resp_hex[0], SIPSAK_HASHLEN_SHA1);
+			md = EVP_sha1();
 		}
 		else if (algo == SIPSAK_ALGO_SHA256) {
-			if (authhash) {
-				strncpy((char*)&ha1_hex[0], authhash, SIPSAK_HASHHEXLEN_SHA256);
-			}
-			else {
-				SHA256_Init(&Sha256Ctx);
-				SHA256_Update(&Sha256Ctx, usern, (unsigned int)strlen(usern));
-				SHA256_Update(&Sha256Ctx, ":", 1);
-				SHA256_Update(&Sha256Ctx, realm, (unsigned int)strlen(realm));
-				SHA256_Update(&Sha256Ctx, ":", 1);
-				SHA256_Update(&Sha256Ctx, password, (unsigned int)strlen(password));
-				SHA256_Final(&ha1[0], &Sha256Ctx);
-				cvt_hex(&ha1[0], &ha1_hex[0], SIPSAK_HASHLEN_SHA256);
-			}
-
-			SHA256_Init(&Sha256Ctx);
-			SHA256_Update(&Sha256Ctx, method, (unsigned int)strlen(method));
-			SHA256_Update(&Sha256Ctx, ":", 1);
-			SHA256_Update(&Sha256Ctx, uri, (unsigned int)strlen(uri));
-			SHA256_Final(&ha2[0], &Sha256Ctx);
-			cvt_hex(&ha2[0], &ha2_hex[0], SIPSAK_HASHLEN_SHA256);
-
-			SHA256_Init(&Sha256Ctx);
-			SHA256_Update(&Sha256Ctx, &ha1_hex, SIPSAK_HASHHEXLEN_SHA256);
-			SHA256_Update(&Sha256Ctx, ":", 1);
-			SHA256_Update(&Sha256Ctx, nonce, (unsigned int)strlen(nonce));
-			SHA256_Update(&Sha256Ctx, ":", 1);
-			if (qop_auth == 1) {
-				SHA256_Update(&Sha256Ctx, qop_tmp, (unsigned int)strlen(qop_tmp));
-			}
-			SHA256_Update(&Sha256Ctx, &ha2_hex, SIPSAK_HASHHEXLEN_SHA256);
-			SHA256_Final(&resp[0], &Sha256Ctx);
-			cvt_hex(&resp[0], &resp_hex[0], SIPSAK_HASHLEN_SHA256);
+			md = EVP_sha256();
 		}
-#endif
+		if (md == NULL) {
+			fprintf(stderr, "\n%s\nerror: unsupported authentication algorithm\n", authreq);
+			exit_code(2, __PRETTY_FUNCTION__, "unsupported authentication algorithm");
+		}
+
+		/* HA1 = H(username:realm:password), unless a precomputed hash was given */
+		if (authhash) {
+			strncpy((char*)&ha1_hex[0], authhash, (size_t)(EVP_MD_size(md) * 2));
+		}
+		else {
+			parts[0] = usern;    lens[0] = strlen(usern);
+			parts[1] = colon;    lens[1] = 1;
+			parts[2] = realm;    lens[2] = strlen(realm);
+			parts[3] = colon;    lens[3] = 1;
+			parts[4] = password; lens[4] = strlen(password);
+			sipsak_hash(md, parts, lens, 5, &ha1_hex[0]);
+		}
+
+		/* HA2 = H(method:uri) */
+		parts[0] = method; lens[0] = strlen(method);
+		parts[1] = colon;  lens[1] = 1;
+		parts[2] = uri;    lens[2] = strlen(uri);
+		sipsak_hash(md, parts, lens, 3, &ha2_hex[0]);
+
+		/* response = H(HA1:nonce:[nc:cnonce:qop:]HA2)
+		   qop_tmp, when set, already carries the trailing "nc:cnonce:auth:"
+		   including its terminating colon */
+		parts[0] = ha1_hex; lens[0] = strlen((char*)ha1_hex);
+		parts[1] = colon;   lens[1] = 1;
+		parts[2] = nonce;   lens[2] = strlen(nonce);
+		parts[3] = colon;   lens[3] = 1;
+		nparts = 4;
+		if (qop_auth == 1) {
+			parts[nparts] = qop_tmp; lens[nparts] = strlen(qop_tmp);
+			nparts++;
+		}
+		parts[nparts] = ha2_hex; lens[nparts] = strlen((char*)ha2_hex);
+		nparts++;
+		sipsak_hash(md, parts, lens, nparts, &resp_hex[0]);
 
 		snprintf(insert, RESPONSE_STR_LEN+1, RESPONSE_STR);
 		insert+=RESPONSE_STR_LEN;
@@ -428,5 +401,17 @@ void insert_auth(char *message, char *authreq, char *username,
 	free(nonce);
 	if (auth_username == NULL) free(usern);
 	if (qop_auth == 1) free(qop_tmp);
+#else /* !HAVE_OPENSSL_MD5 */
+	(void)message;
+	(void)authreq;
+	(void)username;
+	(void)password;
+	(void)auth_username;
+	(void)authhash;
+	(void)namebeg;
+	(void)nameend;
+	fprintf(stderr, "error: sipsak was built without OpenSSL crypto support; "
+		"digest authentication is not available\n");
+	exit_code(2, __PRETTY_FUNCTION__, "built without OpenSSL crypto support");
+#endif /* HAVE_OPENSSL_MD5 */
 }
-
