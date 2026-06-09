@@ -1,4 +1,4 @@
-name: Make/Check w/o 3rd party libs
+name: Make/Check with OpenSSL only
 
 on:
   push:
@@ -21,10 +21,12 @@ jobs:
       run: echo "The OS is $RUNNER_OS"
     - name: install Linux dependencies
       if: runner.os == 'Linux'
-      run: sudo apt-get install check
+      run: sudo apt-get install check libssl-dev
     - name: install macOS dependencies
       if: runner.os == 'macOS'
-      run: brew install automake check
+      run: |
+        brew install automake check openssl
+        echo "PKG_CONFIG_PATH=$(brew --prefix openssl)/lib/pkgconfig" >> $GITHUB_ENV
     - name: autoreconf
       run: autoreconf --install
     - name: configure

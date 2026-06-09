@@ -1,4 +1,4 @@
-name: Make/Check with GnuTLS and C-ARES
+name: Make/Check with OpenSSL and C-ARES
 
 on:
   push:
@@ -21,10 +21,12 @@ jobs:
       run: echo "The OS is $RUNNER_OS"
     - name: install Linux dependencies
       if: runner.os == 'Linux'
-      run: sudo apt-get install check libc-ares-dev libgnutls28-dev
+      run: sudo apt-get install check libc-ares-dev libssl-dev
     - name: install macOS dependencies
       if: runner.os == 'macOS'
-      run: brew install automake check c-ares gnutls
+      run: |
+        brew install automake check c-ares openssl
+        echo "PKG_CONFIG_PATH=$(brew --prefix openssl)/lib/pkgconfig" >> $GITHUB_ENV
     - name: autoreconf
       run: autoreconf --install
     - name: configure

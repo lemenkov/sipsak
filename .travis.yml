@@ -24,9 +24,11 @@ addons:
     packages:
       - check
       - libc-ares-dev
+      - libssl-dev
   homebrew:
     packages:
       - check
+      - openssl
     update: true
 install: autoreconf --install
 script: 
