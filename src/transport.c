@@ -55,39 +55,24 @@
 #endif /* RAW_SUPPORT */
 
 #ifdef WITH_TLS_TRANSP
-# ifdef USE_GNUTLS
-#  include <stdio.h>
-#  include <stdlib.h>
-#  include <string.h>
-#  include <sys/types.h>
-#  include <sys/socket.h>
-#  include <netinet/in.h>
-#  include <arpa/inet.h>
-#  include <unistd.h>
-#  include <gnutls/gnutls.h>
-#  include <gnutls/x509.h>
-# else
-#  ifdef USE_OPENSSL
-#   define _BSD_SOURCE 1
-#   include <assert.h>
-#   include <errno.h>
-#   include <limits.h>
-#   include <stdio.h>
-#   include <stdlib.h>
-#   include <string.h>
-#   include <time.h>
-#   include <ctype.h>
-#   include <openssl/bio.h>
-#   include <openssl/crypto.h>
-#   include <openssl/evp.h>
-#   include <openssl/x509.h>
-#   include <openssl/x509v3.h>
-#   include <openssl/ssl.h>
-#   include <openssl/engine.h>
-#   include <openssl/err.h>
-#   include <openssl/rand.h>
-#  endif
-# endif
+# define _BSD_SOURCE 1
+# include <assert.h>
+# include <errno.h>
+# include <limits.h>
+# include <stdio.h>
+# include <stdlib.h>
+# include <string.h>
+# include <time.h>
+# include <ctype.h>
+# include <openssl/bio.h>
+# include <openssl/crypto.h>
+# include <openssl/evp.h>
+# include <openssl/x509.h>
+# include <openssl/x509v3.h>
+# include <openssl/ssl.h>
+# include <openssl/engine.h>
+# include <openssl/err.h>
+# include <openssl/rand.h>
 #endif /* WITH_TLS_TRANSP */
 
 #include "exit_code.h"
@@ -101,419 +86,12 @@ char target_dot[INET_ADDRSTRLEN], source_dot[INET_ADDRSTRLEN];
 int rawsock;
 #endif
 
-#ifdef USE_GNUTLS
-gnutls_session_t tls_session;
-//gnutls_anon_client_credentials_t anoncred;
-gnutls_certificate_credentials_t xcred;
-#else
-# ifdef USE_OPENSSL
+#ifdef USE_OPENSSL
 SSL_CTX* ctx;
 SSL* ssl;
-# endif
 #endif
 
 #ifdef WITH_TLS_TRANSP
-# ifdef USE_GNUTLS
-void check_alert(gnutls_session_t session, int ret) {
-	int last_alert;
-
-	if (ret == GNUTLS_E_WARNING_ALERT_RECEIVED ||
-			ret == GNUTLS_E_FATAL_ALERT_RECEIVED) {
-		last_alert = gnutls_alert_get(session);
-		printf("Received TLS alert: '%d': %s\n", last_alert,
-			gnutls_alert_get_name(last_alert));
-	}
-}
-
-/* all the available CRLs */
-gnutls_x509_crl_t *global_crl_list;
-int global_crl_list_size;
-
-/* all the available  trusted CAs */
-gnutls_x509_crt_t *global_ca_list;
-int global_ca_list_size;
-
-/* verifies a certificate against an other certificate which is supposed to 
- * be it's issuer. Also checks the crl_list of the certificate is revoked.
- */
-static void verify_cert2(gnutls_x509_crt_t crt, gnutls_x509_crt_t issuer,
-			gnutls_x509_crl_t *crl_list, int crl_list_size) {
-	unsigned int output;
-	time_t now = time(0);
-	size_t name_size;
-	char name[64];
-
-	/* print information about the certificates to be checked */
-	name_size = sizeof(name);
-	gnutls_x509_crt_get_dn(crt, name, &name_size);
-
-	printf("Certificate: %s\n", name);
-
-	name_size = sizeof(name);
-	gnutls_x509_crt_get_issuer_dn(crt, name, &name_size);
-
-	printf("Issued by: %s\n", name);
-
-	/* Get the DN of the issuer cert. */
-	name_size = sizeof(name);
-	gnutls_x509_crt_get_dn(issuer, name, &name_size);
-
-	printf("Checking against: %s\n", name);
-
-	/* Do the actual verification */
-	gnutls_x509_crt_verify(crt, &issuer, 1, 0, &output);
-
-	if (output & GNUTLS_CERT_INVALID) {
-		printf("Certificate not trusted!!!");
-		if (output & GNUTLS_CERT_SIGNER_NOT_FOUND) {
-			printf(": no issuer was found\n");
-		}
-		if (output & GNUTLS_CERT_SIGNER_NOT_CA) {
-			printf(": issuer is not a CA\n");
-		}
-	}
-	else {
-		printf("Certificate trusted'n");
-	}
-
-	/* Now check the expiration dates */
-	if (gnutls_x509_crt_get_activation_time(crt) > now) {
-		printf("Certificate is not yet valid!\n");
-	}
-	if (gnutls_x509_crt_get_expiration_time(crt) < now) {
-		printf("Certificate expired!\n");
-	}
-	/* Check if the certificate is revoked */
-	if (gnutls_x509_crt_check_revocation(crt, crl_list, crl_list_size) == 1) {
-		printf("Certificate is revoked!\n");
-	}
-}
-
-/* Verifies a certificate against our trusted CA list. Also checks the crl_list
- * if the certificate is revoked
- */
-static void verify_last_cert(gnutls_x509_crt_t crt, gnutls_x509_crt_t *ca_list,
-			int ca_list_size, gnutls_x509_crl_t *crl_list, int crl_list_size) {
-	unsigned int output;
-	time_t now = time(0);
-	size_t name_size;
-	char name[64];
-
-	/* Print information about the certificates to be checked */
-	name_size = sizeof(name);
-	gnutls_x509_crt_get_dn(crt, name, &name_size);
-	printf("Certificate: %s\n", name);
-
-	name_size = sizeof(name);
-	gnutls_x509_crt_get_issuer_dn(crt, name, &name_size);
-	printf("Issued by: %s\n", name);
-
-	/* Do the actual verification */
-	gnutls_x509_crt_verify(crt, ca_list, ca_list_size, 
-			GNUTLS_VERIFY_ALLOW_X509_V1_CA_CRT, &output);
-	if (output & GNUTLS_CERT_INVALID) {
-		printf("Certificate not trusted!\n");
-		if (output & GNUTLS_CERT_SIGNER_NOT_CA) {
-			printf(": Issuer is not a CA\n");
-		}
-	}
-	else {
-		printf("Certificate trusted\n");
-	}
-
-	/* Now check the expiration dates */
-	if (gnutls_x509_crt_get_activation_time(crt) > now) {
-		printf("Certificate is not yet valid!\n");
-	}
-	if (gnutls_x509_crt_get_expiration_time(crt) < now) {
-		printf("Certificate expired!\n");
-	}
-	/* Check of the vertificate is revoked */
-	if (gnutls_x509_crt_check_revocation(crt, crl_list, crl_list_size) == 1) {
-		printf("Certificate is revoked!\n");
-	}
-}
-
-/* this function will try yo verify the peer's certificate chain, ans
- * also check if the hostname matches, and the activation and expiration dates.
- */
-void verify_certificate_chain(gnutls_session_t session, const char *hostname,
-			const gnutls_datum_t *cert_chain, int cert_chain_length) {
-	int i;
-	gnutls_x509_crt_t *cert;
-
-	cert = malloc(sizeof(*cert) * cert_chain_length);
-	if (!cert) {
-		printf("gnutls: failed to allocate memory for cert chain verification'n");
-		return;
-	}
-
-	/* import all the certificates in the chain to native certificate format */
-	for (i = 0; i < cert_chain_length; i++) {
-		gnutls_x509_crt_init(&cert[i]);
-		gnutls_x509_crt_import(cert[i], &cert_chain[i], GNUTLS_X509_FMT_DER);
-	}
-
-	/* if the last certificate in the chain is seld signed ignore it.
-	 * that is because we want to check against our trusted certificate list
-	 */
-	if (gnutls_x509_crt_check_issuer(cert[cert_chain_length - 1],
-				cert[cert_chain_length -1]) > 0 && cert_chain_length > 0) {
-		cert_chain_length--;
-	}
-	/* now verify the certificates against other issuers in the chain */
-	for (i = 1; i < cert_chain_length; i++) {
-		verify_cert2(cert[i - 1], cert[i], global_crl_list, global_crl_list_size);
-	}
-	/* here we must verify the last certificate in the chain against our 
-	 * trusted CA list
-	 */
-	verify_last_cert(cert[cert_chain_length - 1], global_ca_list, 
-			global_ca_list_size, global_crl_list, global_crl_list_size);
-	/* check if the name in the first certificate matches our destination */
-	if (!gnutls_x509_crt_check_hostname(cert[0], hostname)) {
-		printf("The certificate's owner does not match hostname '%s'\n", 
-				hostname);
-	}
-
-	for (i = 0; i < cert_chain_length; i++) {
-		gnutls_x509_crt_deinit(cert[i]);
-	}
-	return;
-}
-
-int verify_certificate_simple(gnutls_session_t session, const char *hostname,
-    int ignore_ca_fail) {
-	unsigned int status, cert_list_size;
-	const gnutls_datum_t *cert_list;
-	int ret;
-	gnutls_x509_crt_t cert;
-
-	// this verification function usese the trusted CAs in the credentials
-	// structure. so you must have installed on or more CA certificates.
-	ret = gnutls_certificate_verify_peers2(session, &status);
-
-	if (ret < 0) {
-		printf("gnutls verify peer failed.\n");
-		return -1;
-	}
-	ret = 0;
-
-	if (status & GNUTLS_CERT_INVALID) {
-		ret |= -2;
-		printf("The certificate is not trustworthy\n");
-		if (status & GNUTLS_CERT_SIGNER_NOT_FOUND) {
-			printf("The certificate hasn't got a known issuer.\n");
-			ret |= -4;
-		}
-		if (status & GNUTLS_CERT_SIGNER_NOT_CA) {
-			printf("The certificate issuer is not a CA\n");
-			ret |= -8;
-		}
-	}
-	if (status & GNUTLS_CERT_REVOKED) {
-		printf("The certificate has been revoked.\n");
-		ret = -16;
-	}
-	if (ret != 0 && ignore_ca_fail == 0) {
-		return ret;
-	}
-
-	// from here on it works only with X509 certs
-	if (gnutls_certificate_type_get(session) != GNUTLS_CRT_X509){
-		printf("The server certificate is not X509.\n");
-		return -32;;
-	}
-	if (gnutls_x509_crt_init(&cert) < 0) {
-		printf("gnutls crt init failed.\n");
-		return -64;
-	}
-
-	cert_list = gnutls_certificate_get_peers(session, &cert_list_size);
-	if (cert_list == NULL) {
-		printf("gnutls did not find a server certificate.\n");
-		return -128;
-	}
-
-	// this not a real world check as only the first cert is checked!
-	if (gnutls_x509_crt_import(cert, &cert_list[0], GNUTLS_X509_FMT_DER)) {
-		printf("gnutls failed to parse server certificate.\n");
-		return -256;
-	}
-
-	// beware here we do not check for errors
-	if (gnutls_x509_crt_get_expiration_time(cert) < time(0)) {
-		printf("The server certificate is expired.\n");
-		return -512;
-	}
-	if (gnutls_x509_crt_get_activation_time(cert) > time(0)) {
-		printf("The server certificate is not yet valid.\n");
-		return -1024;
-	}
-	if (!gnutls_x509_crt_check_hostname(cert, hostname)) {
-		printf("The server certificate's owner does not match hostname '%s'\n", 
-			hostname);
-		return -2048;
-	}
-
-	gnutls_x509_crt_deinit(cert);
-
-	return ret;
-}
-
-static const char *bin2hex(const void *bin, size_t bin_size) {
-	static char printable[110];
-	const unsigned char *_bin = bin;
-	char *print;
-	size_t i;
-
-	if (bin_size > 50) {
-		bin_size = 50;
-	}
-
-	print = printable;
-	for (i=0; i < bin_size; i++) {
-		sprintf(print, "%.2x ", _bin[i]);
-		print += 2;
-	}
-
-	return printable;
-}
-
-void print_x509_certificate_info(gnutls_session_t session) {
-	char serial[40];
-	char dn[128];
-	char ctime_buf[27] = {0};
-	size_t size;
-	unsigned int algo, bits;
-	time_t expiration_time, activation_time;
-	const gnutls_datum_t *cert_list;
-	unsigned int cert_list_size = 0;
-	gnutls_x509_crt_t cert;
-
-	// check if we got a X.509 cert
-	if (gnutls_certificate_type_get(session) != GNUTLS_CRT_X509) {
-		printf("TLS session did not receive a X.509 certificate\n");
-		return;
-	}
-
-	cert_list = gnutls_certificate_get_peers(session, &cert_list_size);
-	printf("Peer provided %u certificate(s)\n", cert_list_size);
-
-	if (cert_list_size > 0) {
-		// print only information about the first cert
-		gnutls_x509_crt_init(&cert);
-		gnutls_x509_crt_import(cert, &cert_list[0], GNUTLS_X509_FMT_DER);
-		printf("Certificate info:\n");
-		activation_time = gnutls_x509_crt_get_activation_time(cert);
-		printf("\tCertificate is valid since: %s", ctime_r(&activation_time, ctime_buf));
-		expiration_time = gnutls_x509_crt_get_expiration_time(cert);
-		printf("\tCertificate expires: %s", ctime_r(&expiration_time, ctime_buf));
-		// print the serial number of the certificate
-		size = sizeof(serial);
-		gnutls_x509_crt_get_serial(cert, serial, &size);
-		printf("\tCertificate serial number: %s\n", bin2hex(serial, size));
-		// extract public key algorithm
-		algo = gnutls_x509_crt_get_pk_algorithm(cert, &bits);
-		printf("\tCertificate public key algorithm: %s\n", gnutls_pk_algorithm_get_name(algo));
-		// print version of x509 cert
-		printf("\tCertificate version: #%d\n", gnutls_x509_crt_get_version(cert));
-		// print name of the certificate
-		size = sizeof(dn);
-		gnutls_x509_crt_get_dn(cert, dn, &size);
-		printf("\tDN: %s\n", dn);
-		// print subject alt name of the certificate
-		size = sizeof(dn);
-		if (gnutls_x509_crt_get_subject_alt_name(cert, 0, dn, &size, NULL) == 0) {
-			printf("\tSubject Alt Name: %s\n", dn);
-		}
-		// print the algorithm which was used for signing the cert
-		algo = gnutls_x509_crt_get_signature_algorithm(cert);
-		printf("\tCA's signature algorithm: %s\n", gnutls_pk_algorithm_get_name(algo));
-		// print the name of the CA
-		size = sizeof(dn);
-		if (gnutls_x509_crt_get_issuer_dn(cert, dn, &size) == 0) {
-			printf("\tCA's DN: %s\n", dn);
-		}
-		// print the CA status flags if present
-		if (gnutls_x509_crt_get_ca_status(cert, &algo) > 0 && algo != 0) {
-			printf("\tCA status flag is set\n");
-		}
-		// print the fingerprint of the cert
-		size = sizeof(dn);
-		if (gnutls_x509_crt_get_fingerprint(cert, GNUTLS_DIG_SHA1, dn, &size) == 0) {
-			gnutls_datum_t dnraw = {.data = dn, .size = size};
-			char dnhex[128];
-			size = sizeof(dnhex);
-			// "Note that the size of the result includes the null terminator."
-			if (gnutls_hex_encode(&dnraw, dnhex, &size) == 0) {
-				printf("\tFingerprint of the certificate: %s\n", dnhex);
-			}
-		}
-
-
-		gnutls_x509_crt_deinit(cert);
-	}
-}
-
-void gnutls_session_info(gnutls_session_t session) {
-	const char *tmp;
-	gnutls_credentials_type_t cred;
-	gnutls_kx_algorithm_t kx;
-
-	// print the key exchange algorithm name
-	kx = gnutls_kx_get(session);
-	tmp = gnutls_kx_get_name(kx);
-	printf("Key Exchange: %s\n", tmp);
-
-	// check the authentication type
-	cred = gnutls_auth_get_type(session);
-	switch(cred) {
-#ifdef HAVE_GNUTLS_SRP
-		case GNUTLS_CRD_SRP:
-			printf("SRP session with username %s\n",
-				gnutls_srp_server_get_username(session));
-			break;
-#endif // HAVE_GNUTLS_SRP
-		case GNUTLS_CRD_ANON:
-			printf("Anonymous DH using prime of %d bits\n", 
-				gnutls_dh_get_prime_bits(session));
-			break;
-		case GNUTLS_CRD_CERTIFICATE:
-			// check if we have been using ephemeral DH
-			if (kx == GNUTLS_KX_DHE_RSA || kx == GNUTLS_KX_DHE_DSS) {
-				printf("Ephemeral DH using prime of %d bits\n",
-					gnutls_dh_get_prime_bits(session));
-			}
-			// print certificate informations if available
-			print_x509_certificate_info(session);
-			break;
-		default:
-			printf("UNKNOWN GNUTLS authentication type!!!\n");
-	}
-
-	// print protocols name
-	tmp = gnutls_protocol_get_name(gnutls_protocol_get_version(session));
-	printf("Protocol: %s\n", tmp);
-
-	// print certificate type
-	tmp = gnutls_certificate_type_get_name(gnutls_certificate_type_get(session));
-	printf("Certificate Type: %s\n", tmp);
-
-	// print the compression algorithm
-	tmp = gnutls_compression_get_name(gnutls_compression_get(session));
-	printf("Compression: %s\n", tmp);
-
-	// print name of the cipher
-	tmp = gnutls_cipher_get_name(gnutls_cipher_get(session));
-	printf("Cipher: %s\n", tmp);
-
-	// print the MAC algorithm
-	tmp = gnutls_mac_get_name(gnutls_mac_get(session));
-	printf("MAC: %s\n", tmp);
-}
-# else
-#  ifdef USE_OPENSSL
 void set_tls_options() {
 #if OPENSSL_VERSION_NUMBER >= 0x0009070000 /* 0.9.7 */
 	SSL_CTX_set_options(ctx, SSL_OP_ALL |
@@ -566,8 +144,6 @@ void tls_dump_cert_info(char* s, X509* cert) {
 	OPENSSL_free(subj);
 	OPENSSL_free(issuer);
 }
-#  endif /* USE_OPENSSL */
-# endif /* USE_GNUTLS */
 #endif /* WITH_TLS_TRANSP */
 
 void init_network(struct sipsak_con_data *cd, char *local_ip
@@ -603,26 +179,11 @@ void init_network(struct sipsak_con_data *cd, char *local_ip
 
 #ifdef WITH_TLS_TRANSP
 	if (cd->transport == SIP_TLS_TRANSPORT) {
-# ifdef USE_GNUTLS
-    tls_session = NULL;
-    xcred = NULL;
-
-		gnutls_global_init();
-		//gnutls_anon_allocate_client_credentials(&anoncred);
-		gnutls_certificate_allocate_credentials(&xcred);
-		if (ca_file != NULL) {
-			// set the trusted CA file
-			gnutls_certificate_set_x509_trust_file(xcred, ca_file, GNUTLS_X509_FMT_PEM);
-		}
-# else
-#  ifdef USE_OPENSSL
     ctx = NULL;
     ssl = NULL;
 
 		OPENSSL_init_ssl(OPENSSL_INIT_LOAD_SSL_STRINGS |
 				OPENSSL_INIT_LOAD_CRYPTO_STRINGS, NULL);
-#  endif
-# endif
 	}
 #endif /* WITH_TLS_TRANSP */
 
@@ -697,21 +258,6 @@ void init_network(struct sipsak_con_data *cd, char *local_ip
 		}
 #ifdef WITH_TLS_TRANSP
 		if (cd->transport == SIP_TLS_TRANSPORT) {
-#ifdef USE_GNUTLS
-			// initialixe the TLS session
-			gnutls_init(&tls_session, GNUTLS_CLIENT);
-			// use default priorities
-			gnutls_set_default_priority(tls_session);
-			// put the X509 credentials to the session
-			gnutls_credentials_set(tls_session, GNUTLS_CRD_CERTIFICATE, xcred);
-			// add the FD to the session
-# ifdef HAVE_GNUTLS_319
-			gnutls_transport_set_int(tls_session, cd->csock);
-# else
-			gnutls_transport_set_ptr(tls_session, (gnutls_transport_ptr_t)(intptr_t)cd->csock);
-# endif
-#else /* USE_GNUTLS */
-# ifdef USE_OPENSSL
 			create_tls_ctx();
 			ssl = SSL_new(ctx);
 			if (ssl == NULL) {
@@ -722,8 +268,6 @@ void init_network(struct sipsak_con_data *cd, char *local_ip
 				perror("TLS failed to add socket to SSL object");
 				exit_code(2, __PRETTY_FUNCTION__, "failed to add socket to SSL object");
 			}
-# endif /* USE_OPENSSL */
-#endif /* USE_GNUTLS */
 			dbg("initialized tls socket %i\n", cd->csock);
 		}
 #endif /* WITH_TLS_TRANSP */
@@ -742,16 +286,7 @@ void init_network(struct sipsak_con_data *cd, char *local_ip
 }
 
 void shutdown_network() {
-# ifdef USE_GNUTLS
-  if (tls_session) {
-    gnutls_deinit(tls_session);
-  }
-  if (xcred) {
-    gnutls_certificate_free_credentials(xcred);
-  }
-  gnutls_global_deinit();
-# else /* USE_GNUTLS */
-#  ifdef USE_OPENSSL
+#ifdef USE_OPENSSL
   if (ssl) {
     SSL_shutdown(ssl);
     SSL_free(ssl);
@@ -761,8 +296,7 @@ void shutdown_network() {
     SSL_CTX_free(ctx);
     ctx = NULL;
   }
-#  endif /* USE_OPENSSL */
-# endif /* USE_GNUTLS */
+#endif /* USE_OPENSSL */
 }
 
 void send_message(char* mes, struct sipsak_con_data *cd,
@@ -783,13 +317,7 @@ void send_message(char* mes, struct sipsak_con_data *cd,
 			dbg("\nusing connected socket for sending\n");
 #ifdef WITH_TLS_TRANSP
 			if (cd->transport == SIP_TLS_TRANSPORT) {
-# ifdef USE_GNUTLS
-				ret = gnutls_record_send(tls_session, mes, strlen(mes));
-# else /* USE_GNUTLS */
-#  ifdef USE_OPENSSL
 				ret = SSL_write(ssl, mes, strlen(mes));
-#  endif /* USE_OPENSSL */
-# endif /* USE_GNUTLS */
 			}
 			else {
 #endif /* TLS_TRANSP */
@@ -1062,13 +590,7 @@ int recv_message(char *buf, int size, int inv_trans,
 		check_socket_error(sock, buf, size, mode, request);
 #ifdef WITH_TLS_TRANSP
 		if (cd->transport == SIP_TLS_TRANSPORT) {
-# ifdef USE_GNUTLS
-			ret = gnutls_record_recv(tls_session, buf, size);
-# else /* USE_GNUTLS */
-#  ifdef USE_OPENSSL
-				ret = SSL_read(ssl, buf, size);
-#  endif /* USE_OPENSSL */
-# endif /* USE_GNUTLS */
+			ret = SSL_read(ssl, buf, size);
 		}
 		else {
 #endif /* TLS_TRANSP */
@@ -1241,35 +763,6 @@ int set_target(struct sockaddr_in *adr, unsigned long target, int port,
 		}
 #ifdef WITH_TLS_TRANSP
 		if (transport == SIP_TLS_TRANSPORT) {
-# ifdef USE_GNUTLS
-#  ifdef HAVE_GNUTLS_319
-			gnutls_handshake_set_timeout(tls_session, GNUTLS_DEFAULT_HANDSHAKE_TIMEOUT);
-#  endif
-			ret = gnutls_handshake(tls_session);
-			if (ret < 0) {
-				dbg("TLS Handshake FAILED!!!\n");
-				gnutls_perror(ret);
-				exit_code(3, __PRETTY_FUNCTION__, "TLS handshake failed");
-			}
-			else if (verbose > 2) {
-				dbg(" TLS Handshake was completed!\n");
-				gnutls_session_info(tls_session);
-				if (verify_certificate_simple(tls_session, domainname, ignore_ca_fail) != 0) {
-					if (ignore_ca_fail == 1) {
-						if (verbose) {
-							printf("WARN: Ignoring verification failures of the server certificate\n");
-						}
-					} else {
-						if (verbose > 1) {
-							printf("TLS server certificate verification can be ignored with option --tls-ignore-cert-failure.\n");
-						}
-						exit_code(3, __PRETTY_FUNCTION__, "failure during TLS server certificate verification");
-					}
-				}
-				//verify_certificate_chain(tls_session, domainname, cert_chain, cert_chain_length);
-			}
-# else /* USE_GNUTLS */
-#  ifdef USE_OPENSSL
 			ret = SSL_connect(ssl);
 			if (ret == 1) {
 				dbg("TLS connect successful\n");
@@ -1331,8 +824,6 @@ int set_target(struct sockaddr_in *adr, unsigned long target, int port,
 				}
 				exit_code(2, __PRETTY_FUNCTION__, "generic SSL error");
 			}
-#  endif /* USE_OPENSSL */
-# endif /* USE_GNUTLS */
 		}
 #endif /* WITH_TLS_TRANSP */
 	}

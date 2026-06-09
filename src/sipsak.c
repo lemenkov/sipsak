@@ -772,20 +772,12 @@ int main(int argc, char *argv[])
 #endif
 #ifdef HAVE_FULL_OPENSSL
 				printf(", OPENSSL_MD5");
-#else
-				printf(", INTERNAL_MD5");
 #endif
 #ifdef HAVE_OPENSSL_SHA1
 				printf(", OPENSSL_SHA1");
 #endif
 #ifdef WITH_TLS_TRANSP
-# ifdef USE_GNUTLS
-				printf(", TLS_SUPPORT(GNUTLS)");
-# else
-#  ifdef USE_OPENSSL
 				printf(", TLS_SUPPORT(OPENSSL)");
-#  endif
-# endif
 #endif
 #ifdef HAVE_CARES_H
 				printf(", SRV_SUPPORT(ARES)");

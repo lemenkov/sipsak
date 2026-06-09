@@ -52,37 +52,13 @@ PKG_CHECK_MODULES([CHECK], [check >= 0.9.3], [
     AC_DEFINE([HAVE_CHECK_H], [1], [Has check.h])
   ],:)
 
-# --- TLS library selection (GnuTLS or OpenSSL) ---
-# This only controls which TLS transport implementation is used.
-PKG_CHECK_MODULES([GNUTLS], [gnutls >= 1.0.0], [
-    AC_DEFINE([HAVE_GNUTLS], [1], [Has gnutls >= 1.0.0])
-    HAVE_GNUTLS=1
-    LIBS="${LIBS} ${GNUTLS_LIBS}"
-    CFLAGS="${CFLAGS} ${GNUTLS_CFLAGS}"
-  ],:)
-
-PKG_CHECK_MODULES([GNUTLS319], [gnutls >= 3.1.9], [
-    AC_DEFINE([HAVE_GNUTLS_319], [1], [Has gntuls >= 3.1.9])
-  ],:)
-
-dnl ---
-dnl Check if GnuTLS has SRP support.
-dnl ---
-if test "$HAVE_GNUTLS" = "1"; then
-  AC_CHECK_LIB(gnutls, gnutls_srp_verifier,
-   [
-     AC_DEFINE(HAVE_GNUTLS_SRP, 1, [if you have the function gnutls_srp_verifier])
-     AC_SUBST(HAVE_GNUTLS_SRP, [1])
-   ])
-fi
-
-# --- Crypto hash functions (MD5, SHA1, SHA256) ---
-# These are independent of the TLS library choice.  We use the OpenSSL
-# libcrypto EVP interface for the SIP digest authentication hashing.
-# The EVP API replaces both the bundled RFC 1321 MD5 implementation
-# (which used K&R-era PROTO_LIST macros that break with C23 compilers)
-# and the deprecated low-level MD5_*/SHA*_ functions (which emit
-# -Wdeprecated-declarations warnings on OpenSSL >= 3.0).
+# --- OpenSSL: crypto hashing (MD5/SHA1/SHA-256) and TLS transport ---
+# libcrypto provides the EVP message-digest interface used for the SIP
+# digest authentication hashing (auth.c).  The EVP API replaces both the
+# bundled RFC 1321 MD5 implementation (which used K&R-era PROTO_LIST macros
+# that break with C23 compilers) and the deprecated low-level MD5_*/SHA*_
+# functions (which emit -Wdeprecated-declarations warnings on OpenSSL >=
+# 3.0).  libssl provides the TLS transport (transport.c).
 
 PKG_CHECK_MODULES([OPENSSL], [libssl libcrypto], [
     AC_DEFINE([HAVE_OPENSSL_MD5], [1], [Has OpenSSL libcrypto for MD5 digests])
@@ -106,9 +82,6 @@ PKG_CHECK_MODULES([CARES], [libcares], [
   CFLAGS="$CFLAGS $CARES_CFLAGS"
   AC_CHECK_HEADERS([arpa/nameser.h])
   ],:)
-
-# FIXME: this has to replaced with a real check
-# LIBS="$LIBS -lssl"
 
 SIPSAK_TIMER
 SIPSAK_OLD_FQDN

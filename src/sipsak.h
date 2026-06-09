@@ -69,10 +69,6 @@
 # include <string.h>
 #endif
 
-#ifdef HAVE_GNUTLS
-# include <gnutls/gnutls.h>
-#endif
-
 /* OpenSSL libcrypto provides the MD5/SHA1/SHA-256 hashing used for SIP
    digest authentication (via the EVP interface in auth.c); libssl provides
    the TLS transport (see transport.c).  Both come from the same OpenSSL
