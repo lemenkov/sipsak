@@ -102,7 +102,7 @@ void set_tls_options() {
 #endif
 }
 
-void create_tls_ctx() {
+void create_tls_ctx(char *ca_file) {
 	const SSL_METHOD *method = NULL;
 
 	method = TLS_client_method();
@@ -112,25 +112,27 @@ void create_tls_ctx() {
 		perror("create_tls_ctx: failed to create TLS ctx");
 		exit_code(2, __PRETTY_FUNCTION__, "failed to create TLS ctx");
 	}
-	/*if (!SSL_CTX_use_certificate_chain_file(ctx, cert_file)) {
-		perror("create_tls_ctx: failed to load certificate file");
-		exit_code(2);
+	/* Load the trust store used to verify the server certificate: an
+	   explicit CA file when --tls-ca-cert was given, otherwise the
+	   system default certificate store. */
+	if (ca_file != NULL) {
+		if (SSL_CTX_load_verify_locations(ctx, ca_file, NULL) != 1) {
+			ERR_print_errors_fp(stderr);
+			perror("create_tls_ctx: failed to load CA cert");
+			exit_code(2, __PRETTY_FUNCTION__, "failed to load CA cert");
+		}
 	}
-	if (SSL_CTX_load_verify_locations(ctx, ca_file, 0) != 1) {
-		perror("create_tls_ctx: failed to load CA cert");
-		exit_code(2);
+	else if (SSL_CTX_set_default_verify_paths(ctx) != 1) {
+		ERR_print_errors_fp(stderr);
+		perror("create_tls_ctx: failed to load default CA store");
+		exit_code(2, __PRETTY_FUNCTION__, "failed to load default CA store");
 	}
-	SSL_CTX_set_client_CA_list(ctx, SSL_load_client_CA_file(ca_file));
-	if (SSL_CTX_get_client_CA_list(ctx) == 0) {
-		perror("create_tls_ctx: failed to set client CA list");
-		exit_code(2);
-	}*/
-	SSL_CTX_set_cipher_list(ctx, 0);
-	SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, 0);
+	/* Verify the server certificate by default; --tls-ignore-cert-failure
+	   relaxes this per-connection (see set_target()). */
+	SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
 	SSL_CTX_set_verify_depth(ctx, 5);
 	set_tls_options();
 	SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF);
-	SSL_CTX_set_session_id_context(ctx, 0, 0);
 }
 
 void tls_dump_cert_info(char* s, X509* cert) {
@@ -258,7 +260,7 @@ void init_network(struct sipsak_con_data *cd, char *local_ip
 		}
 #ifdef WITH_TLS_TRANSP
 		if (cd->transport == SIP_TLS_TRANSPORT) {
-			create_tls_ctx();
+			create_tls_ctx(ca_file);
 			ssl = SSL_new(ctx);
 			if (ssl == NULL) {
 				perror("TLS failed to create SSL object");
@@ -763,6 +765,28 @@ int set_target(struct sockaddr_in *adr, unsigned long target, int port,
 		}
 #ifdef WITH_TLS_TRANSP
 		if (transport == SIP_TLS_TRANSPORT) {
+			if (ignore_ca_fail) {
+				/* user asked to ignore verification failures */
+				SSL_set_verify(ssl, SSL_VERIFY_NONE, NULL);
+			}
+			else if (domainname != NULL) {
+				/* domainname may carry a ":port" suffix (it is also used
+				   to build the SIP request); strip it for the certificate
+				   hostname check (RFC 6125), done as part of the handshake
+				   verification. */
+				char host[256];
+				char *colon;
+				strncpy(host, domainname, sizeof(host) - 1);
+				host[sizeof(host) - 1] = '\0';
+				if ((colon = strchr(host, ':')) != NULL) {
+					*colon = '\0';
+				}
+				SSL_set_hostflags(ssl, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+				if (SSL_set1_host(ssl, host) != 1) {
+					ERR_print_errors_fp(stderr);
+					exit_code(2, __PRETTY_FUNCTION__, "failed to set TLS verification hostname");
+				}
+			}
 			ret = SSL_connect(ssl);
 			if (ret == 1) {
 				dbg("TLS connect successful\n");
@@ -775,8 +799,15 @@ int set_target(struct sockaddr_in *adr, unsigned long target, int port,
 				if (cert != 0) {
 					tls_dump_cert_info("TLS connect: server certificate", cert);
 					if (SSL_get_verify_result(ssl) != X509_V_OK) {
-						perror("TLS connect: server certificate verification failed!!!\n");
-						exit_code(3, __PRETTY_FUNCTION__, "TLS server certificate verification falied");
+						if (ignore_ca_fail) {
+							if (verbose) {
+								printf("WARN: ignoring server certificate verification failure\n");
+							}
+						}
+						else {
+							perror("TLS connect: server certificate verification failed!!!\n");
+							exit_code(3, __PRETTY_FUNCTION__, "TLS server certificate verification failed");
+						}
 					}
 					X509_free(cert);
 				}
@@ -822,6 +853,14 @@ int set_target(struct sockaddr_in *adr, unsigned long target, int port,
 					default:
 						printf("TLS error: %d\n", err);
 				}
+				{
+					long vr = SSL_get_verify_result(ssl);
+					if (vr != X509_V_OK) {
+						fprintf(stderr, "TLS connect: certificate verification: %s\n",
+							X509_verify_cert_error_string(vr));
+					}
+				}
+				ERR_print_errors_fp(stderr);
 				exit_code(2, __PRETTY_FUNCTION__, "generic SSL error");
 			}
 		}
