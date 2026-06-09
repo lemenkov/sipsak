@@ -84,18 +84,20 @@ fi
 # and the deprecated low-level MD5_*/SHA*_ functions (which emit
 # -Wdeprecated-declarations warnings on OpenSSL >= 3.0).
 
-PKG_CHECK_MODULES([OPENSSL], [libcrypto], [
+PKG_CHECK_MODULES([OPENSSL], [libssl libcrypto], [
     AC_DEFINE([HAVE_OPENSSL_MD5], [1], [Has OpenSSL libcrypto for MD5 digests])
     AC_DEFINE([HAVE_OPENSSL_SHA1], [1], [Has OpenSSL libcrypto for SHA1/SHA-256 digests])
     LIBS="${LIBS} ${OPENSSL_LIBS}"
     CFLAGS="${CFLAGS} ${OPENSSL_CFLAGS}"
   ], [
-    AC_CHECK_HEADERS([openssl/evp.h], [
+    AC_CHECK_HEADERS([openssl/evp.h openssl/ssl.h], [
       AC_SEARCH_LIBS([EVP_DigestInit_ex], [crypto], [
-        AC_DEFINE([HAVE_OPENSSL_MD5], [1], [Has OpenSSL libcrypto for MD5 digests])
-        AC_DEFINE([HAVE_OPENSSL_SHA1], [1], [Has OpenSSL libcrypto for SHA1/SHA-256 digests])
+        AC_SEARCH_LIBS([SSL_CTX_new], [ssl], [
+          AC_DEFINE([HAVE_OPENSSL_MD5], [1], [Has OpenSSL libcrypto for MD5 digests])
+          AC_DEFINE([HAVE_OPENSSL_SHA1], [1], [Has OpenSSL libcrypto for SHA1/SHA-256 digests])
+        ], [AC_MSG_ERROR([OpenSSL libssl is required])])
       ], [AC_MSG_ERROR([OpenSSL libcrypto with EVP support is required])])
-    ], [AC_MSG_ERROR([OpenSSL libcrypto with EVP support is required])])
+    ], [AC_MSG_ERROR([OpenSSL libcrypto/libssl with EVP support is required])])
   ])
 
 PKG_CHECK_MODULES([CARES], [libcares], [

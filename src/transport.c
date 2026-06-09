@@ -525,9 +525,9 @@ void set_tls_options() {
 }
 
 void create_tls_ctx() {
-	SSL_METHOD *method = NULL;
+	const SSL_METHOD *method = NULL;
 
-	method = TLSv1_method();
+	method = TLS_client_method();
 	ctx = SSL_CTX_new(method);
 	if (ctx == NULL) {
 		ERR_print_errors_fp(stderr);
@@ -619,8 +619,8 @@ void init_network(struct sipsak_con_data *cd, char *local_ip
     ctx = NULL;
     ssl = NULL;
 
-		SSL_library_init();
-		SSL_load_error_strings();
+		OPENSSL_init_ssl(OPENSSL_INIT_LOAD_SSL_STRINGS |
+				OPENSSL_INIT_LOAD_CRYPTO_STRINGS, NULL);
 #  endif
 # endif
 	}
@@ -752,6 +752,15 @@ void shutdown_network() {
   gnutls_global_deinit();
 # else /* USE_GNUTLS */
 #  ifdef USE_OPENSSL
+  if (ssl) {
+    SSL_shutdown(ssl);
+    SSL_free(ssl);
+    ssl = NULL;
+  }
+  if (ctx) {
+    SSL_CTX_free(ctx);
+    ctx = NULL;
+  }
 #  endif /* USE_OPENSSL */
 # endif /* USE_GNUTLS */
 }
@@ -778,6 +787,7 @@ void send_message(char* mes, struct sipsak_con_data *cd,
 				ret = gnutls_record_send(tls_session, mes, strlen(mes));
 # else /* USE_GNUTLS */
 #  ifdef USE_OPENSSL
+				ret = SSL_write(ssl, mes, strlen(mes));
 #  endif /* USE_OPENSSL */
 # endif /* USE_GNUTLS */
 			}
@@ -1056,6 +1066,7 @@ int recv_message(char *buf, int size, int inv_trans,
 			ret = gnutls_record_recv(tls_session, buf, size);
 # else /* USE_GNUTLS */
 #  ifdef USE_OPENSSL
+				ret = SSL_read(ssl, buf, size);
 #  endif /* USE_OPENSSL */
 # endif /* USE_GNUTLS */
 		}

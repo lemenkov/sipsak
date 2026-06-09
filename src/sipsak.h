@@ -70,20 +70,18 @@
 #endif
 
 #ifdef HAVE_GNUTLS
-# define USE_GNUTLS
-# ifndef SIPSAK_NO_TLS
-#  define WITH_TLS_TRANSP 1
-# endif
 # include <gnutls/gnutls.h>
 #endif
 
 /* OpenSSL libcrypto provides the MD5/SHA1/SHA-256 hashing used for SIP
-   digest authentication (via the EVP interface in auth.c).  It is
-   detected by configure independently of the TLS library choice. */
+   digest authentication (via the EVP interface in auth.c); libssl provides
+   the TLS transport (see transport.c).  Both come from the same OpenSSL
+   dependency that configure requires unconditionally. */
 #ifdef HAVE_OPENSSL_MD5
 # define HAVE_FULL_OPENSSL
-# ifndef HAVE_GNUTLS
+# ifndef SIPSAK_NO_TLS
 #  define USE_OPENSSL
+#  define WITH_TLS_TRANSP 1
 # endif
 #endif
 
